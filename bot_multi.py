@@ -20,6 +20,10 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from dotenv import load_dotenv
 from pdf_generator import generate_pdf
+from llm_core import (
+    DB_ROOT, PROMPTS_DIR, SKILLS, SQL_TOOL, SQL_TOOL_MULTI,
+    execute_sql, load_prompt, detect_skill, build_system_prompt, run_tool_loop,
+)
 import anthropic
 
 # Игнорируем предупреждения о deprecation
@@ -120,78 +124,13 @@ ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
 if not ANTHROPIC_API_KEY:
     raise ValueError("ANTHROPIC_API_KEY не найден в переменных окружения!")
 
-# Пути к базам данных
-DB_ROOT = Path("databases")
-
-# Пути к промптам
-PROMPTS_DIR = Path("prompts")
+# Пути к базам данных и промптам (определены в llm_core)
 
 # Модель Claude
 CLAUDE_MODEL = "claude-sonnet-5"
 
 # Anthropic клиент
 anthropic_client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-
-# SQL Tool для Claude
-SQL_TOOL = {
-    "name": "execute_sql",
-    "description": "Выполняет SQL запрос к базе данных SQLite с сообщениями Telegram чата. "
-                   "Используй SELECT для чтения данных. "
-                   "Таблица messages содержит поля: id, timestamp, date_iso, message (текст), "
-                   "sender_id, sender_username, sender_display_name, "
-                   "reply_to_msg_id, reactions_count, reactions_detail, views, forwards, permalink.",
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "query": {
-                "type": "string",
-                "description": "SQL запрос для выполнения (только SELECT)"
-            }
-        },
-        "required": ["query"]
-    }
-}
-
-# SQL Tool для мульти-БД режима (с параметром database)
-SQL_TOOL_MULTI = {
-    "name": "execute_sql",
-    "description": "Выполняет SQL запрос к указанной базе данных SQLite с сообщениями Telegram чата. "
-                   "Используй SELECT для чтения данных. "
-                   "ВАЖНО: указывай параметр database — имя файла БД, к которой направлен запрос. "
-                   "Таблица messages содержит поля: id, timestamp, date_iso, message (текст), "
-                   "sender_id, sender_username, sender_display_name, "
-                   "reply_to_msg_id, reactions_count, reactions_detail, views, forwards, permalink.",
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "query": {
-                "type": "string",
-                "description": "SQL запрос для выполнения (только SELECT)"
-            },
-            "database": {
-                "type": "string",
-                "description": "Имя файла базы данных (например, 'ukrainciuvalencii.db')"
-            }
-        },
-        "required": ["query", "database"]
-    }
-}
-
-# Конфигурация Skills
-SKILLS = {
-    "dossier": {
-        "triggers": ["досьє", "досье", "профиль", "кто такой", "кто такая", "хто такий", "хто така", "інформація про", "информація про", "розкажи про користувача"],
-        "file": "skills/dossier.md"
-    },
-    "search": {
-        "triggers": ["найди", "пошук", "де згадується", "хто писав про", "знайти повідомлення"],
-        "file": "skills/search.md"
-    },
-    "top": {
-        "triggers": ["топ", "рейтинг", "найкращі", "кращі", "лучшие", "популярні"],
-        "file": "skills/top.md"
-    }
-}
 
 # Инициализация бота с FSM хранилищем
 bot = Bot(token=BOT_TOKEN)
@@ -226,108 +165,6 @@ def get_available_databases() -> list[dict]:
     return databases
 
 
-def execute_sql(db_path: str, query: str) -> str:
-    """
-    Выполняет SQL запрос к базе данных.
-    Возвращает результат в виде JSON строки.
-
-    Безопасность:
-    - Только SELECT запросы
-    - Запрещены ATTACH, PRAGMA и другие опасные команды
-    - Ограничение на размер результата
-    - Read-only соединение
-    """
-    query_lower = query.strip().lower()
-
-    # Проверка: только SELECT
-    if not query_lower.startswith("select"):
-        logger.warning(f"Отклонён не-SELECT запрос: {query[:100]}")
-        return json.dumps({"error": "Разрешены только SELECT запросы"}, ensure_ascii=False)
-
-    # Проверка: запрещённые конструкции
-    forbidden_patterns = [
-        'attach', 'detach',      # Подключение других БД
-        'pragma',                 # Системные команды
-        'vacuum', 'reindex',      # Обслуживание БД
-        'create', 'drop', 'alter',# DDL команды
-        'insert', 'update', 'delete', 'replace',  # DML команды
-        'load_extension',         # Загрузка расширений
-        ';',                      # Множественные запросы
-    ]
-
-    for pattern in forbidden_patterns:
-        if pattern in query_lower:
-            logger.warning(f"Отклонён запрос с запрещённым паттерном '{pattern}': {query[:100]}")
-            return json.dumps({"error": f"Запрещённая операция: {pattern}"}, ensure_ascii=False)
-
-    try:
-        # Read-only соединение через URI
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        cursor = conn.cursor()
-
-        # Ограничение времени выполнения (5 секунд)
-        conn.execute("PRAGMA busy_timeout = 5000")
-
-        cursor.execute(query)
-        rows = cursor.fetchall()
-        conn.close()
-
-        # Конвертируем в список словарей
-        result = [dict(row) for row in rows]
-
-        # Ограничиваем размер результата
-        result_json = json.dumps(result, ensure_ascii=False, default=str)
-        if len(result_json) > 50000:
-            result = result[:100]
-            result_json = json.dumps(result, ensure_ascii=False, default=str)
-            result_json = result_json[:-1] + ', {"_warning": "Результат обрезан до 100 записей"}]'
-
-        return result_json
-
-    except sqlite3.Error as e:
-        logger.error(f"SQL ошибка: {e}, запрос: {query[:100]}")
-        return json.dumps({"error": str(e)}, ensure_ascii=False)
-
-
-def load_prompt(filename: str) -> str:
-    """
-    Загружает промпт из файла.
-
-    Args:
-        filename: Имя файла относительно PROMPTS_DIR (например, "base.md" или "skills/dossier.md")
-
-    Returns:
-        Содержимое файла или пустую строку если файл не найден
-    """
-    prompt_path = PROMPTS_DIR / filename
-    if prompt_path.exists():
-        return prompt_path.read_text(encoding="utf-8")
-    logger.warning(f"Промпт не найден: {prompt_path}")
-    return ""
-
-
-def detect_skill(query: str) -> str | None:
-    """
-    Определяет, какой skill использовать на основе запроса.
-
-    Args:
-        query: Текст запроса пользователя
-
-    Returns:
-        Имя skill или None если подходящий не найден
-    """
-    query_lower = query.lower()
-
-    for skill_name, skill_config in SKILLS.items():
-        for trigger in skill_config["triggers"]:
-            if trigger in query_lower:
-                logger.info(f"Обнаружен skill: {skill_name} (триггер: '{trigger}')")
-                return skill_name
-
-    return None
-
-
 async def get_conversation_history(message: Message, bot_id: int) -> list[dict]:
     """
     Собирает цепочку сообщений (историю диалога) через reply.
@@ -354,79 +191,6 @@ async def get_conversation_history(message: Message, bot_id: int) -> list[dict]:
 
     history.reverse()
     return history
-
-
-def build_system_prompt(
-    db_filename: str,
-    question: str,
-    multi_db: bool = False,
-    available_databases: list[dict] | None = None
-) -> tuple[str, str | None]:
-    """
-    Формирует системный промпт для Claude.
-
-    Args:
-        db_filename: Имя файла БД (для single-db режима)
-        question: Вопрос пользователя
-        multi_db: Включён ли мульти-БД режим
-        available_databases: Список доступных БД (для мульти-БД)
-
-    Returns:
-        Tuple (system_prompt, skill_name)
-    """
-    # Загружаем базовый промпт
-    base_prompt = load_prompt("base.md")
-    if not base_prompt:
-        base_prompt = """Ты — аналитик данных Telegram-чатов.
-Используй инструмент execute_sql для выполнения SQL запросов к базе данных.
-Таблица messages содержит: id, timestamp, date_iso, message, sender_id, sender_username, sender_display_name, reply_to_msg_id, reactions_count, reactions_detail, views, forwards, permalink.
-Отвечай на украинском языке. Форматируй ответы простым текстом. Используй эмодзи для структурирования."""
-
-    # Убираем {db_path} если есть - теперь используем tool
-    base_prompt = base_prompt.replace("{db_path}", "через execute_sql")
-
-    # Определяем skill
-    skill_name = detect_skill(question)
-    skill_prompt = ""
-
-    if skill_name and skill_name in SKILLS:
-        skill_file = SKILLS[skill_name]["file"]
-        skill_prompt = load_prompt(skill_file)
-        if skill_prompt:
-            logger.info(f"Загружен skill: {skill_name}")
-
-    # Собираем промпт
-    system_prompt = base_prompt
-    if skill_prompt:
-        system_prompt += f"\n\n---\n\n{skill_prompt}"
-
-    # Мульти-БД инструкции
-    if multi_db and available_databases:
-        db_list_str = "\n".join(
-            f"- `{db['filename']}` — чат **{db['name']}**"
-            for db in available_databases
-        )
-        multi_db_section = f"""
-
----
-
-## Мульти-БД режим
-
-У тебя есть доступ к нескольким базам данных (чатам). При каждом вызове `execute_sql` указывай параметр `database` — имя файла БД.
-
-### Доступные базы данных:
-{db_list_str}
-
-### Инструкции:
-1. Сначала проверь, существует ли пользователь в каждой из баз данных (SELECT по username/display_name)
-2. Собирай данные из всех БД, где пользователь найден
-3. В итоговом досье объединяй информацию из всех чатов
-4. Указывай, из какого чата получена информация (например: "В чаті ukrainciuvalencii...")
-5. Статистику показывай отдельно по каждому чату и суммарно
-"""
-        system_prompt += multi_db_section
-
-    return system_prompt, skill_name
 
 
 from typing import Callable
@@ -494,7 +258,7 @@ async def ask_claude_api(
     multi_db_list: list[dict] | None = None
 ) -> str:
     """
-    Отправляет запрос в Anthropic API с поддержкой tool use.
+    Telegram-обёртка над llm_core.run_tool_loop: статусы и отмена запроса.
 
     Args:
         question: Вопрос пользователя
@@ -507,169 +271,36 @@ async def ask_claude_api(
     Returns:
         Ответ от Claude
     """
-    import time
-
-    is_multi_db = multi_db_list is not None and len(multi_db_list) > 1
-    db_path = str(DB_ROOT / db_filename)
-
-    # Whitelist имён БД для мульти-режима
-    allowed_db_filenames: set[str] = set()
-    if is_multi_db:
-        allowed_db_filenames = {db["filename"] for db in multi_db_list}
-
-    system_prompt, skill_name = build_system_prompt(
-        db_filename, question,
-        multi_db=is_multi_db,
-        available_databases=multi_db_list
-    )
-
-    # Выбираем tool
-    sql_tool = SQL_TOOL_MULTI if is_multi_db else SQL_TOOL
-
-    mode_label = f"мульти-БД ({len(multi_db_list)} чатів)" if is_multi_db else f"БД: {db_filename}"
-    logger.info(f"Запрос к Claude API ({mode_label}, история: {len(history)})")
-
-    # Регистрируем запрос для возможности отмены
     active_requests[status_msg_id] = {"cancelled": False}
 
+    async def before_tool_round(iteration: int, elapsed_sec: float) -> None:
+        if active_requests.get(status_msg_id, {}).get("cancelled"):
+            raise asyncio.CancelledError("Запрос отменён пользователем")
+        if status_callback:
+            try:
+                elapsed = int(elapsed_sec)
+                time_str = f"{elapsed // 60}:{elapsed % 60:02d}" if elapsed >= 60 else f"{elapsed} сек"
+                await status_callback(f"{get_stage_status(elapsed)}\n⏱ {time_str}")
+            except Exception:
+                pass
+
     try:
-        # Формируем сообщения
-        messages = []
-
-        # Добавляем историю
-        for msg in history:
-            messages.append({"role": msg["role"], "content": msg["content"]})
-
-        # Добавляем текущий вопрос
-        messages.append({"role": "user", "content": question})
-
-        start_time = time.time()
-
-        # Первое обновление статуса
         if status_callback:
             try:
                 await status_callback("🔍 Аналізую запит...\n⏱ 0 сек")
             except Exception as e:
                 logger.warning(f"Не удалось обновить статус: {e}")
 
-        # Запрос к API в отдельном потоке (чтобы не блокировать event loop)
-        loop = asyncio.get_event_loop()
-
-        def make_api_call():
-            return anthropic_client.messages.create(
-                model=CLAUDE_MODEL,
-                max_tokens=4096,
-                system=system_prompt,
-                tools=[sql_tool],
-                messages=messages
-            )
-
-        response = await loop.run_in_executor(None, make_api_call)
-
-        # Обрабатываем tool use в цикле
-        iteration = 0
-        while response.stop_reason == "tool_use":
-            iteration += 1
-
-            # Проверяем отмену
-            if active_requests.get(status_msg_id, {}).get("cancelled"):
-                raise asyncio.CancelledError("Запрос отменён пользователем")
-
-            # Обновляем статус
-            elapsed = int(time.time() - start_time)
-            if status_callback:
-                try:
-                    status = get_stage_status(elapsed)
-                    time_str = f"{elapsed // 60}:{elapsed % 60:02d}" if elapsed >= 60 else f"{elapsed} сек"
-                    await status_callback(f"{status}\n⏱ {time_str}")
-                except Exception:
-                    pass
-
-            # Находим tool use блоки
-            tool_uses = [block for block in response.content if block.type == "tool_use"]
-
-            # Добавляем ответ ассистента
-            messages.append({"role": "assistant", "content": response.content})
-
-            # Выполняем каждый tool call
-            tool_results = []
-            for tool_use in tool_uses:
-                if tool_use.name == "execute_sql":
-                    query = tool_use.input.get("query", "")
-
-                    # Определяем путь к БД
-                    if is_multi_db:
-                        target_db_filename = tool_use.input.get("database", "")
-
-                        # Валидация имени БД
-                        if not target_db_filename:
-                            tool_results.append({
-                                "type": "tool_result",
-                                "tool_use_id": tool_use.id,
-                                "content": json.dumps(
-                                    {"error": "Параметр 'database' обязателен. Укажи имя файла БД."},
-                                    ensure_ascii=False
-                                )
-                            })
-                            continue
-
-                        # Защита от path traversal
-                        if "/" in target_db_filename or "\\" in target_db_filename or ".." in target_db_filename:
-                            logger.warning(f"Path traversal attempt: {target_db_filename}")
-                            tool_results.append({
-                                "type": "tool_result",
-                                "tool_use_id": tool_use.id,
-                                "content": json.dumps(
-                                    {"error": "Недопустимое имя базы данных."},
-                                    ensure_ascii=False
-                                )
-                            })
-                            continue
-
-                        # Проверка по whitelist
-                        if target_db_filename not in allowed_db_filenames:
-                            tool_results.append({
-                                "type": "tool_result",
-                                "tool_use_id": tool_use.id,
-                                "content": json.dumps(
-                                    {"error": f"БД '{target_db_filename}' недоступна. Доступные: {', '.join(sorted(allowed_db_filenames))}"},
-                                    ensure_ascii=False
-                                )
-                            })
-                            continue
-
-                        resolved_db_path = str(DB_ROOT / target_db_filename)
-                        logger.info(f"SQL запрос #{iteration} [{target_db_filename}]: {query[:100]}...")
-                    else:
-                        resolved_db_path = db_path
-                        logger.info(f"SQL запрос #{iteration}: {query[:100]}...")
-
-                    result = execute_sql(resolved_db_path, query)
-                    tool_results.append({
-                        "type": "tool_result",
-                        "tool_use_id": tool_use.id,
-                        "content": result
-                    })
-
-            # Добавляем результаты
-            messages.append({"role": "user", "content": tool_results})
-
-            # Следующий запрос
-            current_tool = sql_tool
-            response = await loop.run_in_executor(None, lambda: anthropic_client.messages.create(
-                model=CLAUDE_MODEL,
-                max_tokens=4096,
-                system=system_prompt,
-                tools=[current_tool],
-                messages=messages
-            ))
-
-        # Извлекаем текстовый ответ
-        text_blocks = [block.text for block in response.content if hasattr(block, 'text')]
-        return "\n".join(text_blocks) if text_blocks else "Не удалось получить ответ"
-
+        text, _trace, _usage = await run_tool_loop(
+            anthropic_client, question, history, db_filename,
+            model=CLAUDE_MODEL,
+            multi_db_list=multi_db_list,
+            db_root=DB_ROOT,
+            prompts_dir=PROMPTS_DIR,
+            before_tool_round=before_tool_round,
+        )
+        return text
     finally:
-        # Очищаем запись о запросе
         active_requests.pop(status_msg_id, None)
 
 
