@@ -63,3 +63,5 @@ ask_claude_cli.py
 check_models.py
 test_integration.py
 test_*.py
+promptopt/cache/
+promptopt/runs/
