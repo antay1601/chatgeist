@@ -32,15 +32,24 @@ def _has_number(text: str, n: int) -> bool:
 
 
 def truth_counts(case: dict) -> dict[str, int]:
-    """Реальное число сообщений пользователя по каждой БД."""
+    """Реальное число сообщений пользователя по каждой БД.
+
+    Считаем по sender_id: часть сообщений пользователя может иметь sender_username=NULL
+    (username появился/менялся позже), а sender_id один и тот же во всех чатах.
+    """
     out = {}
     if not case.get("username"):
         return out
+    ids = set()
     for f in case["dbs"]:
         with _connect(f) as c:
-            out[f] = c.execute(
-                "SELECT COUNT(*) FROM messages WHERE lower(sender_username)=lower(?)", (case["username"],)
-            ).fetchone()[0]
+            ids |= {r[0] for r in c.execute(
+                "SELECT DISTINCT sender_id FROM messages WHERE lower(sender_username)=lower(?)", (case["username"],))}
+    for f in case["dbs"]:
+        with _connect(f) as c:
+            out[f] = sum(
+                c.execute("SELECT COUNT(*) FROM messages WHERE sender_id=?", (i,)).fetchone()[0] for i in ids
+            ) if ids else 0
     return out
 
 
