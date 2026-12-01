@@ -13,22 +13,24 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-import anthropic
 from dotenv import load_dotenv
 
+from llm_client import make_client
 from llm_core import DB_ROOT, run_tool_loop
 from promptopt import scoring
 
 ROOT = Path(__file__).resolve().parent
 CASES_FILE = ROOT / "cases.json"
 CACHE_DIR = ROOT / "cache"
-DEFAULT_MODEL = "claude-sonnet-5"
+DEFAULT_MODEL = "anthropic/claude-sonnet-4.5"  # id модели в OpenRouter
 
 # Цены $/1M токенов (см. COST_CALCULATION.md); для неизвестных моделей — Sonnet
 PRICES = {"default": (3.0, 15.0)}
 
 
 def cost_usd(usage: dict, model: str = "default") -> float:
+    if usage.get("cost_usd") is not None:  # реальная стоимость от OpenRouter
+        return usage["cost_usd"]
     pin, pout = PRICES.get(model, PRICES["default"])
     return usage.get("input_tokens", 0) / 1e6 * pin + usage.get("output_tokens", 0) / 1e6 * pout
 
@@ -58,7 +60,7 @@ def db_list(case: dict) -> list[dict]:
 async def run_case(client, case: dict, prompts_dir: Path, model: str,
                    use_cache: bool = True, max_rounds: int = 15) -> dict:
     key = hashlib.sha256(
-        f"{prompts_hash(prompts_dir)}|{case['id']}|{case['query']}|{model}".encode()
+        f"{prompts_hash(prompts_dir)}|{case['id']}|{case['query']}|{client.provider}|{model}".encode()
     ).hexdigest()[:24]
     cache_file = CACHE_DIR / f"{key}.json"
     if use_cache and cache_file.exists():
@@ -93,8 +95,8 @@ async def run_case(client, case: dict, prompts_dir: Path, model: str,
 
 
 async def run_all(cases: list[dict], prompts_dir: Path, model: str, budget_usd: float,
-                  use_cache: bool = True, concurrency: int = 3) -> list[dict]:
-    client = anthropic.Anthropic()
+                  use_cache: bool = True, concurrency: int = 3, provider: str | None = None) -> list[dict]:
+    client = make_client(provider)
     sem = asyncio.Semaphore(concurrency)
     spent = 0.0
 
@@ -120,6 +122,7 @@ def main() -> None:
     ap.add_argument("--split", default="all", choices=["train", "holdout", "all"])
     ap.add_argument("--ids", nargs="*")
     ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--provider", choices=["openrouter", "anthropic"], default=None)
     ap.add_argument("--budget-usd", type=float, default=2.0)
     ap.add_argument("--no-cache", action="store_true")
     ap.add_argument("--out", type=Path, help="каталог артефактов (по умолчанию promptopt/runs/<ts>)")
@@ -128,7 +131,8 @@ def main() -> None:
     cases = load_cases(args.skill, args.split, args.ids)
     if not cases:
         sys.exit("Нет кейсов")
-    results = asyncio.run(run_all(cases, args.prompts_dir, args.model, args.budget_usd, not args.no_cache))
+    results = asyncio.run(run_all(cases, args.prompts_dir, args.model, args.budget_usd, not args.no_cache,
+                                  provider=args.provider))
 
     out = args.out or ROOT / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True, exist_ok=True)

@@ -262,14 +262,6 @@ def build_system_prompt(
 # TOOL-ЦИКЛ
 # ============================================================================
 
-def _tool_error(tool_use_id: str, message: str) -> dict:
-    return {
-        "type": "tool_result",
-        "tool_use_id": tool_use_id,
-        "content": json.dumps({"error": message}, ensure_ascii=False),
-    }
-
-
 async def run_tool_loop(
     client,
     question: str,
@@ -288,7 +280,7 @@ async def run_tool_loop(
     Запрос к Anthropic API с tool use (execute_sql) в цикле.
 
     Args:
-        client: anthropic.Anthropic
+        client: объект с методом complete() (см. llm_client.make_client)
         before_tool_round: async hook(iteration, elapsed_sec), вызывается перед каждым
             раундом tool use; может бросить исключение (например CancelledError) для отмены.
         max_rounds: предел раундов tool use (None = без ограничений, как в боте).
@@ -324,6 +316,7 @@ async def run_tool_loop(
     usage = {
         "input_tokens": 0,
         "output_tokens": 0,
+        "cost_usd": None,  # реальная стоимость, если провайдер отдаёт (OpenRouter)
         "api_calls": 0,
         "stop_reason": None,
         "system_prompt": system_prompt,
@@ -334,24 +327,23 @@ async def run_tool_loop(
 
     async def call_api():
         # В отдельном потоке, чтобы не блокировать event loop
-        response = await loop.run_in_executor(None, lambda: client.messages.create(
-            model=model,
-            max_tokens=max_tokens,
-            system=system_prompt,
-            tools=[sql_tool],
-            messages=messages,
+        turn = await loop.run_in_executor(None, lambda: client.complete(
+            model=model, system=system_prompt, messages=messages,
+            tools=[sql_tool], max_tokens=max_tokens,
         ))
         usage["api_calls"] += 1
-        usage["input_tokens"] += getattr(response.usage, "input_tokens", 0) or 0
-        usage["output_tokens"] += getattr(response.usage, "output_tokens", 0) or 0
-        usage["stop_reason"] = response.stop_reason
-        return response
+        usage["input_tokens"] += turn.input_tokens
+        usage["output_tokens"] += turn.output_tokens
+        if turn.cost_usd is not None:
+            usage["cost_usd"] = (usage["cost_usd"] or 0.0) + turn.cost_usd
+        usage["stop_reason"] = turn.stop
+        return turn
 
     start_time = time.time()
-    response = await call_api()
+    turn = await call_api()
 
     iteration = 0
-    while response.stop_reason == "tool_use":
+    while turn.stop == "tool_use":
         iteration += 1
 
         if max_rounds is not None and iteration > max_rounds:
@@ -361,19 +353,19 @@ async def run_tool_loop(
         if before_tool_round:
             await before_tool_round(iteration, time.time() - start_time)
 
-        tool_uses = [block for block in response.content if block.type == "tool_use"]
-        messages.append({"role": "assistant", "content": response.content})
+        messages.append({"role": "assistant", "content": turn.text, "tool_calls": turn.tool_calls})
 
-        tool_results = []
-        for tool_use in tool_uses:
-            if tool_use.name != "execute_sql":
+        results = []
+        for call in turn.tool_calls:
+            if call["name"] != "execute_sql":
+                results.append({"id": call["id"], "content": json.dumps({"error": "Неизвестный инструмент"})})
                 continue
-            query = tool_use.input.get("query", "")
+            query = call["input"].get("query", "")
             target_db = db_filename
             error = None
 
             if is_multi_db:
-                target_db = tool_use.input.get("database", "")
+                target_db = call["input"].get("database", "")
                 if not target_db:
                     error = "Параметр 'database' обязателен. Укажи имя файла БД."
                 elif "/" in target_db or "\\" in target_db or ".." in target_db:
@@ -384,21 +376,17 @@ async def run_tool_loop(
                              f"Доступные: {', '.join(sorted(allowed_db_filenames))}")
 
             if error:
-                tool_results.append(_tool_error(tool_use.id, error))
-                trace.append({"round": iteration, "tool": tool_use.name, "input": dict(tool_use.input),
-                              "database": target_db, "result": json.dumps({"error": error}, ensure_ascii=False)})
-                continue
-
-            resolved = str(db_root / target_db) if is_multi_db else db_path
-            logger.info(f"SQL запрос #{iteration} [{target_db}]: {query[:100]}...")
-            result = execute_sql(resolved, query)
-            tool_results.append({"type": "tool_result", "tool_use_id": tool_use.id, "content": result})
-            trace.append({"round": iteration, "tool": tool_use.name, "input": dict(tool_use.input),
+                result = json.dumps({"error": error}, ensure_ascii=False)
+            else:
+                resolved = str(db_root / target_db) if is_multi_db else db_path
+                logger.info(f"SQL запрос #{iteration} [{target_db}]: {query[:100]}...")
+                result = execute_sql(resolved, query)
+            results.append({"id": call["id"], "content": result})
+            trace.append({"round": iteration, "tool": call["name"], "input": dict(call["input"]),
                           "database": target_db, "result": result})
 
-        messages.append({"role": "user", "content": tool_results})
-        response = await call_api()
+        messages.append({"role": "tool_results", "results": results})
+        turn = await call_api()
 
-    text_blocks = [block.text for block in response.content if hasattr(block, "text")]
-    text = "\n".join(text_blocks) if text_blocks else "Не удалось получить ответ"
+    text = turn.text or "Не удалось получить ответ"
     return text, trace, usage

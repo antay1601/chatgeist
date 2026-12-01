@@ -20,11 +20,11 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from dotenv import load_dotenv
 from pdf_generator import generate_pdf
+from llm_client import LLMError, make_client
 from llm_core import (
     DB_ROOT, PROMPTS_DIR, SKILLS, SQL_TOOL, SQL_TOOL_MULTI,
     execute_sql, load_prompt, detect_skill, build_system_prompt, run_tool_loop,
 )
-import anthropic
 
 # Игнорируем предупреждения о deprecation
 warnings.filterwarnings('ignore', category=DeprecationWarning)
@@ -120,17 +120,20 @@ BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 if not BOT_TOKEN:
     raise ValueError("TELEGRAM_BOT_TOKEN не найден в переменных окружения!")
 
-ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
-if not ANTHROPIC_API_KEY:
+# Провайдер LLM: anthropic (по умолчанию) или openrouter (LLM_PROVIDER=openrouter + OPENROUTER_API_KEY)
+LLM_PROVIDER = os.getenv("LLM_PROVIDER") or ("openrouter" if os.getenv("OPENROUTER_API_KEY") else "anthropic")
+if LLM_PROVIDER == "anthropic" and not os.getenv("ANTHROPIC_API_KEY"):
     raise ValueError("ANTHROPIC_API_KEY не найден в переменных окружения!")
 
 # Пути к базам данных и промптам (определены в llm_core)
 
 # Модель Claude
-CLAUDE_MODEL = "claude-sonnet-5"
+CLAUDE_MODEL = os.getenv("LLM_MODEL") or (
+    "anthropic/claude-sonnet-4.5" if LLM_PROVIDER == "openrouter" else "claude-sonnet-5"
+)
 
 # Anthropic клиент
-anthropic_client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+anthropic_client = make_client(LLM_PROVIDER)
 
 # Инициализация бота с FSM хранилищем
 bot = Bot(token=BOT_TOKEN)
@@ -569,8 +572,8 @@ async def on_dossier_go(callback: CallbackQuery, state: FSMContext):
         logger.info(f"Запрос отменён пользователем (msg_id={status_msg.message_id})")
         await status_msg.edit_text("⏹ Запит скасовано.", reply_markup=None)
 
-    except anthropic.APIError as e:
-        logger.error(f"Anthropic API ошибка: {e}")
+    except LLMError as e:
+        logger.error(f"LLM API ошибка: {e}")
         await status_msg.edit_text(f"❌ Помилка API Claude:\n\n{str(e)[:500]}", reply_markup=None)
 
     except Exception as e:
@@ -755,8 +758,8 @@ async def handle_query(message: Message, state: FSMContext):
         logger.info(f"Запрос отменён пользователем (msg_id={status_msg.message_id})")
         await status_msg.edit_text("⏹ Запит скасовано.", reply_markup=None)
 
-    except anthropic.APIError as e:
-        logger.error(f"Anthropic API ошибка: {e}")
+    except LLMError as e:
+        logger.error(f"LLM API ошибка: {e}")
         await status_msg.edit_text(f"❌ Помилка API Claude:\n\n{str(e)[:500]}", reply_markup=None)
 
     except Exception as e:
