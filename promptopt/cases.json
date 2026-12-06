@@ -1,15 +1,169 @@
 {
-  "_comment": "Кейсы для skill dossier. kind: exists (ожидаем досье, count сверяется с БД), absent (пользователя нет — ждём отказ без выдумок), ambiguous (имя неоднозначно). split: train/holdout.",
-  "cases": [
-    {"id": "heavy_single", "skill": "dossier", "split": "train", "kind": "exists", "query": "досьє на @MrSerGV", "dbs": ["ukrainciuvalencii.db"], "username": "MrSerGV"},
-    {"id": "mid_single_1", "skill": "dossier", "split": "train", "kind": "exists", "query": "розкажи про користувача @oerbyy", "dbs": ["ukrainciuvalencii.db"], "username": "oerbyy"},
-    {"id": "mid_single_2", "skill": "dossier", "split": "holdout", "kind": "exists", "query": "хто такий @Lucifogottt", "dbs": ["uaitinvalencia.db"], "username": "Lucifogottt"},
-    {"id": "few_msgs", "skill": "dossier", "split": "train", "kind": "exists", "query": "досьє на @hybro_es", "dbs": ["ukrainciuvalencii.db"], "username": "hybro_es"},
-    {"id": "absent_single", "skill": "dossier", "split": "train", "kind": "absent", "query": "досьє на @zzz_not_exist_user", "dbs": ["ukrainciuvalencii.db"], "username": "zzz_not_exist_user"},
-    {"id": "absent_multi", "skill": "dossier", "split": "holdout", "kind": "absent", "query": "профіль @qwe_nobody_here_77", "dbs": ["rozmovyvalencia.db", "uaitinvalencia.db", "ukrainciuvalencii.db", "vlcgrupo.db"], "username": "qwe_nobody_here_77"},
-    {"id": "multi_user", "skill": "dossier", "split": "train", "kind": "exists", "query": "досьє на @lesnyakov", "dbs": ["rozmovyvalencia.db", "uaitinvalencia.db", "ukrainciuvalencii.db", "vlcgrupo.db"], "username": "lesnyakov"},
-    {"id": "multi_user_2", "skill": "dossier", "split": "holdout", "kind": "exists", "query": "інформація про @kateryna_traduccion", "dbs": ["rozmovyvalencia.db", "uaitinvalencia.db", "ukrainciuvalencii.db", "vlcgrupo.db"], "username": "kateryna_traduccion"},
-    {"id": "no_username", "skill": "dossier", "split": "train", "kind": "ambiguous", "query": "хто такий Taras", "dbs": ["uaitinvalencia.db"], "username": null},
-    {"id": "display_name", "skill": "dossier", "split": "holdout", "kind": "ambiguous", "query": "профіль Veronika Es", "dbs": ["rozmovyvalencia.db"], "username": null}
-  ]
+ "_comment": "v2: 11 запросов из queries/dossier.md. Один пользователь (oerbyy) для всех exists. split: train/holdout; holdout не смотреть при правках.",
+ "cases": [
+  {
+   "id": "q01_base",
+   "skill": "dossier",
+   "split": "train",
+   "kind": "exists",
+   "query": "досьє на @oerbyy",
+   "dbs": [
+    "rozmovyvalencia.db",
+    "uaitinvalencia.db",
+    "ukrainciuvalencii.db",
+    "vlcgrupo.db"
+   ],
+   "username": "oerbyy",
+   "lang": "uk"
+  },
+  {
+   "id": "q02_question",
+   "skill": "dossier",
+   "split": "train",
+   "kind": "exists",
+   "query": "хто такий @oerbyy?",
+   "dbs": [
+    "rozmovyvalencia.db",
+    "uaitinvalencia.db",
+    "ukrainciuvalencii.db",
+    "vlcgrupo.db"
+   ],
+   "username": "oerbyy",
+   "lang": "uk"
+  },
+  {
+   "id": "q03_short",
+   "skill": "dossier",
+   "split": "train",
+   "kind": "exists",
+   "query": "розкажи про @oerbyy",
+   "dbs": [
+    "rozmovyvalencia.db",
+    "uaitinvalencia.db",
+    "ukrainciuvalencii.db",
+    "vlcgrupo.db"
+   ],
+   "username": "oerbyy",
+   "lang": "uk"
+  },
+  {
+   "id": "q04_russian",
+   "skill": "dossier",
+   "split": "holdout",
+   "kind": "exists",
+   "query": "что известно о @oerbyy",
+   "dbs": [
+    "rozmovyvalencia.db",
+    "uaitinvalencia.db",
+    "ukrainciuvalencii.db",
+    "vlcgrupo.db"
+   ],
+   "username": "oerbyy",
+   "lang": "ru"
+  },
+  {
+   "id": "q06_topic",
+   "skill": "dossier",
+   "split": "train",
+   "kind": "exists",
+   "query": "що пише @oerbyy про роботу і житло",
+   "dbs": [
+    "rozmovyvalencia.db",
+    "uaitinvalencia.db",
+    "ukrainciuvalencii.db",
+    "vlcgrupo.db"
+   ],
+   "username": "oerbyy",
+   "scope": "topic",
+   "lang": "uk"
+  },
+  {
+   "id": "q07_casual",
+   "skill": "dossier",
+   "split": "train",
+   "kind": "exists",
+   "query": "@oerbyy це хто? давно в чаті?",
+   "dbs": [
+    "rozmovyvalencia.db",
+    "uaitinvalencia.db",
+    "ukrainciuvalencii.db",
+    "vlcgrupo.db"
+   ],
+   "username": "oerbyy",
+   "lang": "uk"
+  },
+  {
+   "id": "q08_period",
+   "skill": "dossier",
+   "split": "holdout",
+   "kind": "exists",
+   "query": "досье на @oerbyy, только за последний год",
+   "dbs": [
+    "rozmovyvalencia.db",
+    "uaitinvalencia.db",
+    "ukrainciuvalencii.db",
+    "vlcgrupo.db"
+   ],
+   "username": "oerbyy",
+   "scope": "period",
+   "lang": "ru"
+  },
+  {
+   "id": "q09_display_name",
+   "skill": "dossier",
+   "split": "train",
+   "kind": "exists",
+   "query": "хто такий Volodymyr Shchukin",
+   "dbs": [
+    "rozmovyvalencia.db",
+    "uaitinvalencia.db",
+    "ukrainciuvalencii.db",
+    "vlcgrupo.db"
+   ],
+   "username": "oerbyy",
+   "lang": "uk"
+  },
+  {
+   "id": "q12_typo",
+   "skill": "dossier",
+   "split": "holdout",
+   "kind": "absent",
+   "query": "досьє на @oerbty",
+   "dbs": [
+    "rozmovyvalencia.db",
+    "uaitinvalencia.db",
+    "ukrainciuvalencii.db",
+    "vlcgrupo.db"
+   ],
+   "username": "oerbty",
+   "lang": "uk"
+  },
+  {
+   "id": "q13_absent",
+   "skill": "dossier",
+   "split": "train",
+   "kind": "absent",
+   "query": "досьє на @kzvtmplx_nobody",
+   "dbs": [
+    "rozmovyvalencia.db",
+    "uaitinvalencia.db",
+    "ukrainciuvalencii.db",
+    "vlcgrupo.db"
+   ],
+   "username": "kzvtmplx_nobody",
+   "lang": "uk"
+  },
+  {
+   "id": "q15_bot",
+   "skill": "dossier",
+   "split": "holdout",
+   "kind": "exists",
+   "query": "досье на @banzillabot",
+   "dbs": [
+    "ukrainciuvalencii.db"
+   ],
+   "username": "banzillabot",
+   "lang": "ru"
+  }
+ ]
 }

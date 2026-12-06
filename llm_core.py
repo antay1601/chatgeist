@@ -67,7 +67,11 @@ SQL_TOOL_MULTI = {
 # Конфигурация Skills
 SKILLS = {
     "dossier": {
-        "triggers": ["досьє", "досье", "профиль", "кто такой", "кто такая", "хто такий", "хто така", "інформація про", "информація про", "розкажи про користувача"],
+        "triggers": ["досьє", "досье", "профиль", "профіль", "кто такой", "кто такая", "хто такий", "хто така", "інформація про", "информація про", "информация о", "информация про",
+                     "розкажи про користувача", "расскажи о пользователе"],
+        # Широкие фразы: срабатывают только если в запросе есть @username (иначе «розкажи про погоду» попало бы в dossier)
+        "mention_triggers": ["розкажи про", "расскажи о", "расскажи про", "що відомо про", "что известно о", "что известно про",
+                             "що пише", "что пишет", "це хто", "хто це", "кто это", "это кто"],
         "file": "skills/dossier.md"
     },
     "search": {
@@ -180,6 +184,11 @@ def detect_skill(query: str) -> str | None:
             if trigger in query_lower:
                 logger.info(f"Обнаружен skill: {skill_name} (триггер: '{trigger}')")
                 return skill_name
+        if "@" in query_lower:
+            for trigger in skill_config.get("mention_triggers", []):
+                if trigger in query_lower:
+                    logger.info(f"Обнаружен skill: {skill_name} (триггер с @: '{trigger}')")
+                    return skill_name
 
     return None
 
