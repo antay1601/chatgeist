@@ -52,7 +52,10 @@ TELEGRAM_API_HASH=your_api_hash
 # Telegram Bot Token (@BotFather)
 TELEGRAM_BOT_TOKEN=your_bot_token
 
-# Anthropic API Key (для bot_anthropic.py)
+# LLM через OpenRouter (по умолчанию; LLM_MODEL опционально, напр. anthropic/claude-sonnet-4.5)
+OPENROUTER_API_KEY=sk-or-v1-...
+
+# Прямой Anthropic API: LLM_PROVIDER=anthropic + ключ ниже
 ANTHROPIC_API_KEY=sk-ant-api03-...
 
 # Claude OAuth Token (для bot_multi.py с Docker)

@@ -120,8 +120,8 @@ BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 if not BOT_TOKEN:
     raise ValueError("TELEGRAM_BOT_TOKEN не найден в переменных окружения!")
 
-# Провайдер LLM: anthropic (по умолчанию) или openrouter (LLM_PROVIDER=openrouter + OPENROUTER_API_KEY)
-LLM_PROVIDER = os.getenv("LLM_PROVIDER") or ("openrouter" if os.getenv("OPENROUTER_API_KEY") else "anthropic")
+# Провайдер LLM: openrouter (по умолчанию, нужен OPENROUTER_API_KEY) или anthropic (LLM_PROVIDER=anthropic)
+LLM_PROVIDER = os.getenv("LLM_PROVIDER") or "openrouter"
 if LLM_PROVIDER == "anthropic" and not os.getenv("ANTHROPIC_API_KEY"):
     raise ValueError("ANTHROPIC_API_KEY не найден в переменных окружения!")
 

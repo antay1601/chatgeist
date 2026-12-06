@@ -155,7 +155,7 @@ class OpenRouterClient:
 
 
 def make_client(provider: str | None = None):
-    provider = provider or os.getenv("LLM_PROVIDER") or ("openrouter" if os.getenv("OPENROUTER_API_KEY") else "anthropic")
+    provider = provider or os.getenv("LLM_PROVIDER") or "openrouter"
     if provider == "openrouter":
         return OpenRouterClient()
     if provider == "anthropic":
