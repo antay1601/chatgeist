@@ -18,10 +18,9 @@ from dotenv import load_dotenv
 
 from llm_client import make_client
 from promptopt import scoring
-from promptopt import runner
-from promptopt.runner import CACHE_DIR, cost_usd, load_cases
+from promptopt.runner import CACHE_DIR, ROOT, cost_usd, load_cases
 
-DEFAULT_JUDGE_MODEL = "anthropic/claude-opus-4.8"  # судья сильнее бота (sonnet), но из того же семейства: оценки смотреть критически
+DEFAULT_JUDGE_MODEL = "anthropic/claude-sonnet-4.5"  # экономичный судья по умолчанию (для эталонных PDF не нужен Opus)
 EVIDENCE_CHARS = 150_000  # потолок текста трассы, подаваемого судье (~50k токенов)
 RESULT_CHARS = 40_000     # потолок на результат одного SQL-вызова
 
@@ -92,11 +91,28 @@ def _facts(case: dict) -> str:
     return "\n".join(out)
 
 
-def build_prompt(case: dict, res: dict) -> tuple[str, str, dict]:
+def _reference_text(case: dict) -> str | None:
+    ref = case.get("reference")
+    if not ref:
+        return None
+    p = ROOT / ref
+    return p.read_text(encoding="utf-8") if p.exists() else None
+
+
+def build_prompt(case: dict, res: dict, use_reference: bool = True) -> tuple[str, str, dict]:
     rubric = RUBRIC_ABSENT if case["kind"] == "absent" else RUBRIC_EXISTS
     crit = "\n".join(f"- {k}: {v}" for k, v in rubric.items())
+    ref_text = _reference_text(case) if use_reference else None
+    if ref_text:
+        evidence_block = (
+            "ЭТАЛОННОЕ ДОСЬЕ (проверенный образец из PDF; используй его вместе с ФАКТАМИ ИЗ БАЗЫ как эталон фактов, "
+            "биографии, эпизодов и связей; учитывай, что точное число сообщений в БД могло вырасти со времени PDF):\n"
+            f"{ref_text}"
+        )
+    else:
+        evidence_block = f"ДОКАЗАТЕЛЬСТВА (SQL-трасса бота):\n{_evidence(res.get('trace', []))}"
     user = (f"ЗАПРОС ПОЛЬЗОВАТЕЛЯ: {case['query']}\n\nФАКТЫ ИЗ БАЗЫ:\n{_facts(case)}\n\n"
-            f"КРИТЕРИИ:\n{crit}\n\nДОКАЗАТЕЛЬСТВА (SQL-трасса бота):\n{_evidence(res.get('trace', []))}\n\n"
+            f"КРИТЕРИИ:\n{crit}\n\n{evidence_block}\n\n"
             f"ОТВЕТ БОТА:\n{res.get('text', '')}")
     return SYSTEM, user, rubric
 
@@ -113,8 +129,9 @@ def parse(text: str, rubric: dict) -> dict:
     return data
 
 
-def judge_case(client, case: dict, res: dict, model: str, use_cache: bool = True) -> dict:
-    system, user, rubric = build_prompt(case, res)
+def judge_case(client, case: dict, res: dict, model: str, use_cache: bool = True,
+               use_reference: bool = True) -> dict:
+    system, user, rubric = build_prompt(case, res, use_reference=use_reference)
     key = hashlib.sha256(f"{model}|{system}|{user}".encode()).hexdigest()[:24]
     cache = CACHE_DIR / f"judge_{key}.json"
     if use_cache and cache.exists():
@@ -144,14 +161,13 @@ def main() -> None:
     ap.add_argument("--model", default=DEFAULT_JUDGE_MODEL)
     ap.add_argument("--provider", choices=["openrouter", "anthropic"], default=None)
     ap.add_argument("--budget-usd", type=float, default=1.0)
-    ap.add_argument("--cases", type=Path, help="другой файл кейсов (для старых прогонов, напр. cases_v1.json)")
+    ap.add_argument("--cases", type=Path, help="другой файл кейсов (для старых прогонов)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-cache", action="store_true")
+    ap.add_argument("--no-reference", action="store_true", help="игнорировать PDF-эталон и подавать полную SQL-трассу")
     args = ap.parse_args()
 
-    if args.cases:
-        runner.CASES_FILE = args.cases
-    cases = {c["id"]: c for c in load_cases(args.skill)}
+    cases = {c["id"]: c for c in load_cases(args.skill, cases_file=args.cases)}
     results = json.loads(args.results.read_text(encoding="utf-8"))
     todo = [r for r in results if r.get("case_id") in cases and not r.get("error") and not r.get("skipped")
             and (not args.ids or r["case_id"] in args.ids)]
@@ -160,8 +176,10 @@ def main() -> None:
 
     if args.dry_run:
         for r in todo:
-            _, user, _ = build_prompt(cases[r["case_id"]], r)
-            print(f"{r['case_id']:<18} промпт судьи ~{len(user) // 3} токенов ({len(user)} симв.)")
+            case = cases[r["case_id"]]
+            _, user, _ = build_prompt(case, r, use_reference=not args.no_reference)
+            mode = "ref" if (not args.no_reference and case.get("reference")) else "trace"
+            print(f"{r['case_id']:<18} [{mode:<5}] промпт судьи ~{len(user) // 3} токенов ({len(user)} симв.)")
         return
 
     client, spent = make_client(args.provider), 0.0
@@ -169,7 +187,8 @@ def main() -> None:
         if spent >= args.budget_usd:
             print(f"{r['case_id']:<18} SKIPPED (budget)")
             continue
-        j = judge_case(client, cases[r["case_id"]], r, args.model, not args.no_cache)
+        j = judge_case(client, cases[r["case_id"]], r, args.model, not args.no_cache,
+                       use_reference=not args.no_reference)
         r["judge"] = j
         spent += 0.0 if j.get("cached") else j.get("cost_usd", 0)
         det = r.get("det_score")

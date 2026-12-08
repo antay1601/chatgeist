@@ -63,6 +63,10 @@ ask_claude_cli.py
 check_models.py
 test_integration.py
 test_*.py
+!promptopt/tests/test_*.py
 promptopt/cache/
 promptopt/runs/
+# Эталонные досье, SQL-трассы и факты содержат персональные данные из чатов — не коммитим
+promptopt/references/*
+!promptopt/references/facts.example.json
 prompts/prompt_templates/

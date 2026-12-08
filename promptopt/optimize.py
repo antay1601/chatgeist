@@ -11,16 +11,18 @@
   4. Останавливается по бюджету, числу итераций или после двух отказов подряд.
   5. С флагом --holdout один раз сравнивает старт и лучшего кандидата на holdout.
 
-Пишет только в promptopt/variants/<name>* и promptopt/runs/opt_*; каталог prompts/ не трогает.
+Пишет итоговый вариант в promptopt/variants/<name>, а кандидатов и отчёт — в promptopt/runs/opt_*; prompts/ не трогает.
 """
 
 import argparse
 import asyncio
 import difflib
 import json
+import math
 import re
 import shutil
 import sys
+from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
@@ -67,29 +69,33 @@ OPT_SYSTEM = """Ты опытный инженер промптов. Тебе д
 def evaluate(prompts_dir: Path, cases: list[dict], args, state: dict, label: str) -> dict:
     """Прогоняет кейсы, судит ответы. Возвращает метрики и сырые результаты. Деньги учитываются в state['spent']."""
     remaining = args.budget_usd - state["spent"]
-    results = asyncio.run(runner.run_all(cases, prompts_dir, args.model, max(remaining, 0.01),
-                                         provider=args.provider))
+    results = asyncio.run(runner.run_all(
+        cases, prompts_dir, args.model, max(remaining, 0.01),
+        provider=args.provider, replay=args.replay, traces_source=args.replay_from,
+        repeats=args.repeats,
+    ))
     by_id = {c["id"]: c for c in cases}
     for r in results:
         if r.get("skipped") or r.get("error"):
             continue
         state["spent"] += 0.0 if r.get("cached") else r.get("cost_usd", 0)
-        if state["spent"] >= args.budget_usd:
-            r["judge"] = {"judge_score": None, "error": "budget"}
+        if state["spent"] >= args.budget_usd or args.no_judge:
+            r["judge"] = {"judge_score": r.get("det_score") if args.no_judge else None,
+                          "error": "disabled" if args.no_judge else "budget"}
             continue
         j = judge_mod.judge_case(state["judge_client"], by_id[r["case_id"]], r, args.judge_model)
         state["spent"] += 0.0 if j.get("cached") else j.get("cost_usd", 0)
         r["judge"] = j
     ok = [r for r in results if r.get("judge") and r["judge"].get("judge_score") is not None]
     det = [r["det_score"] for r in results if "det_score" in r]
+    per_case = aggregate_per_case(results)
     m = {
         "label": label,
         "det": sum(det) / len(det) if det else 0.0,
         "judge": sum(r["judge"]["judge_score"] for r in ok) / len(ok) if ok else 0.0,
-        "n_judged": len(ok), "n": len(cases),
-        "per_case": {r["case_id"]: {"det": r.get("det_score"), "judge": (r.get("judge") or {}).get("judge_score")}
-                     for r in results},
-        "complete": len(ok) == len(cases),
+        "n_judged": len(ok), "n": len(cases) * args.repeats, "repeats": args.repeats,
+        "per_case": per_case,
+        "complete": len(ok) == len(cases) * args.repeats,
     }
     return {"metrics": m, "results": results}
 
@@ -178,9 +184,41 @@ def make_candidate(base_dir: Path, out_dir: Path, parsed: dict, skill: str) -> t
 
 # ---------- основной цикл ----------
 
-def accepted(before: dict, after: dict, min_gain: float) -> bool:
-    return (after["complete"] and after["judge"] >= before["judge"] + min_gain
-            and after["det"] >= before["det"] - DET_TOLERANCE)
+def aggregate_per_case(results: list[dict]) -> dict[str, dict]:
+    """Среднее det/judge по повторам каждого кейса."""
+    det, jd = defaultdict(list), defaultdict(list)
+    for r in results:
+        if "det_score" in r:
+            det[r["case_id"]].append(r["det_score"])
+        js = (r.get("judge") or {}).get("judge_score")
+        if js is not None:
+            jd[r["case_id"]].append(js)
+    ids = {r["case_id"] for r in results}
+    mean = lambda xs: sum(xs) / len(xs) if xs else None  # noqa: E731
+    return {cid: {"det": mean(det[cid]), "judge": mean(jd[cid])} for cid in ids}
+
+
+def paired_z(before: dict, after: dict) -> float | None:
+    """z-статистика парной разницы judge по кейсам (mean diff / SEM). None, если кейсов < 3."""
+    diffs = [after["per_case"][c]["judge"] - b["judge"] for c, b in before["per_case"].items()
+             if c in after["per_case"] and b.get("judge") is not None and after["per_case"][c].get("judge") is not None]
+    if len(diffs) < 3:
+        return None
+    mean = sum(diffs) / len(diffs)
+    var = sum((d - mean) ** 2 for d in diffs) / (len(diffs) - 1)
+    sem = math.sqrt(var / len(diffs))
+    return mean / sem if sem > 0 else (math.inf if mean > 0 else 0.0)
+
+
+def accepted(before: dict, after: dict, min_gain: float, min_z: float = 1.0) -> bool:
+    """Принять кандидата: прирост judge >= min_gain, det не упал, а при повторах (repeats>1) ещё и
+    парная разница по кейсам статистически не нулевая (z >= min_z), чтобы шум не принимали за улучшение."""
+    ok = (after["complete"] and after["judge"] >= before["judge"] + min_gain
+          and after["det"] >= before["det"] - DET_TOLERANCE)
+    if ok and after.get("repeats", 1) > 1:
+        z = paired_z(before, after)
+        ok = z is not None and z >= min_z
+    return ok
 
 
 def diff_text(a: Path, b: Path, skill: str) -> str:
@@ -199,11 +237,18 @@ def main() -> None:
     ap.add_argument("--name", default="v4", help="имя итогового варианта в variants/")
     ap.add_argument("--iterations", type=int, default=3)
     ap.add_argument("--budget-usd", type=float, default=4.0, help="общий потолок всех расходов этого запуска")
+    ap.add_argument("--repeats", type=int, default=1,
+                    help="независимых прогонов на кейс; при >1 принятие требует и статистически значимого прироста")
     ap.add_argument("--min-gain", type=float, default=0.03)
     ap.add_argument("--model", default=runner.DEFAULT_MODEL, help="модель бота")
     ap.add_argument("--judge-model", default=judge_mod.DEFAULT_JUDGE_MODEL)
     ap.add_argument("--opt-model", default=DEFAULT_OPT_MODEL)
     ap.add_argument("--provider", choices=["openrouter", "anthropic"], default=None)
+    ap.add_argument("--ids", nargs="*", help="ограничить оптимизацию конкретными кейсами (например ref_tania)")
+    ap.add_argument("--replay", action="store_true",
+                    help="использовать сохранённые SQL-трассы (1 вызов LLM на кейс вместо полного tool-loop)")
+    ap.add_argument("--replay-from", type=Path, help="источник SQL-трасс для --replay")
+    ap.add_argument("--no-judge", action="store_true", help="оптимизировать только по детерминированным проверкам и фактам из PDF (без LLM-судьи)")
     ap.add_argument("--holdout", action="store_true", help="в конце один раз сравнить старт и лучшего на holdout")
     ap.add_argument("--dry-run", action="store_true", help="только собрать промпт оптимизатора из --results (без API)")
     ap.add_argument("--results", type=Path, help="results_judged.json для --dry-run")
@@ -221,7 +266,7 @@ def main() -> None:
         print(f"промпт оптимизатора: {len(prompt)} симв., ~{len(prompt) // 3} токенов; system: {len(OPT_SYSTEM)} симв.")
         return
 
-    train = load_cases(args.skill, "train")
+    train = load_cases(args.skill, None if args.ids else "train", args.ids)
     if not train:
         sys.exit("нет train-кейсов")
     run_dir = ROOT / "runs" / f"opt_{datetime.now():%Y%m%d-%H%M%S}"
@@ -254,7 +299,7 @@ def main() -> None:
                                     "cost_usd": turn.cost_usd}, args.opt_model)
         parsed = parse_opt(turn.text, args.skill)
         (run_dir / f"iter{it}_optimizer_raw.txt").write_text(turn.text, encoding="utf-8")
-        cand_dir = ROOT / "variants" / f"{args.name}_i{it}"
+        cand_dir = run_dir / "candidates" / f"{args.name}_i{it}"
         okc, why = make_candidate(best_dir, cand_dir, parsed, args.skill)
         entry = {"iter": it, "changes": parsed["changes"], "analysis": parsed["analysis"],
                  "judge_before": best["metrics"]["judge"], "det_before": best["metrics"]["det"]}
@@ -283,9 +328,10 @@ def main() -> None:
                 break
 
     final_dir = ROOT / "variants" / args.name
-    if final_dir.exists():
-        shutil.rmtree(final_dir)
-    shutil.copytree(best_dir, final_dir)
+    if final_dir.resolve() != best_dir.resolve():  # --name == --start: итог уже на месте
+        if final_dir.exists():
+            shutil.rmtree(final_dir)
+        shutil.copytree(best_dir, final_dir)
 
     hold = None
     if args.holdout and best_dir != args.start:

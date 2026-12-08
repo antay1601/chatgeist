@@ -159,6 +159,34 @@
    ],
    "username": "banzillabot",
    "lang": "ru"
+  },
+  {
+   "id": "ref_tania",
+   "skill": "dossier",
+   "split": "train",
+   "kind": "exists",
+   "query": "досьє на @TaniaReftso",
+   "dbs": [
+    "uaitinvalencia.db"
+   ],
+   "username": "TaniaReftso",
+   "lang": "uk",
+   "reference": "references/TaniaReftso.md",
+   "trace_file": "references/traces/ref_tania.json"
+  },
+  {
+   "id": "ref_alex",
+   "skill": "dossier",
+   "split": "holdout",
+   "kind": "exists",
+   "query": "досьє на @alex_dht",
+   "dbs": [
+    "uaitinvalencia.db"
+   ],
+   "username": "alex_dht",
+   "lang": "uk",
+   "reference": "references/alex_dht.md",
+   "trace_file": "references/traces/ref_alex.json"
   }
  ]
 }

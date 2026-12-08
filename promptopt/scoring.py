@@ -1,11 +1,19 @@
 """Детерминированные проверки ответов (без LLM). Каждая проверка -> {"ok": bool, "detail": str}."""
 
+import contextlib
 import datetime
+import functools
+import json
+import logging
 import re
 import sqlite3
 from pathlib import Path
 
 from llm_core import DB_ROOT
+
+logger = logging.getLogger(__name__)
+ROOT = Path(__file__).resolve().parent
+FACTS_FILE = ROOT / "references" / "facts.json"
 
 URL_RE = re.compile(r"https://t\.me/[^\s)\]>\"'»]+")
 RU_ONLY = set("ыэёъЫЭЁЪ")
@@ -15,8 +23,24 @@ ABSENT_RE = re.compile(r"не знайден|не знайшов|не знайш
 ASCII_ART = set("═║╔╗╚╝─▸│┌┐└┘├┤┬┴┼")
 
 
-def _connect(fname: str) -> sqlite3.Connection:
-    return sqlite3.connect(f"file:{DB_ROOT / fname}?mode=ro", uri=True)
+def _connect(fname: str):
+    """Read-only соединение; как контекстный менеджер ЗАКРЫВАЕТСЯ при выходе (в отличие от `with sqlite3.connect`)."""
+    return contextlib.closing(sqlite3.connect(f"file:{DB_ROOT / fname}?mode=ro", uri=True))
+
+
+@functools.lru_cache(maxsize=256)
+def _sender_ids(username: str, dbs: tuple[str, ...]) -> frozenset:
+    """sender_id пользователя по username (без учёта регистра) во всех указанных БД."""
+    ids = set()
+    for f in dbs:
+        with _connect(f) as c:
+            ids |= {r[0] for r in c.execute(
+                "SELECT DISTINCT sender_id FROM messages WHERE lower(sender_username)=lower(?)", (username,))}
+    return frozenset(ids)
+
+
+def user_sender_ids(case: dict) -> frozenset:
+    return _sender_ids(case["username"], tuple(case["dbs"])) if case.get("username") else frozenset()
 
 
 def _norm_numbers(text: str) -> str:
@@ -39,18 +63,12 @@ def truth_counts(case: dict) -> dict[str, int]:
     (username появился/менялся позже), а sender_id один и тот же во всех чатах.
     """
     out = {}
-    if not case.get("username"):
-        return out
-    ids = set()
-    for f in case["dbs"]:
-        with _connect(f) as c:
-            ids |= {r[0] for r in c.execute(
-                "SELECT DISTINCT sender_id FROM messages WHERE lower(sender_username)=lower(?)", (case["username"],))}
+    ids = user_sender_ids(case)
     for f in case["dbs"]:
         with _connect(f) as c:
             out[f] = sum(
                 c.execute("SELECT COUNT(*) FROM messages WHERE sender_id=?", (i,)).fetchone()[0] for i in ids
-            ) if ids else 0
+            )
     return out
 
 
@@ -143,13 +161,7 @@ MONTHS = {
 
 def _user_rows(case: dict) -> list[tuple]:
     """Все сообщения пользователя (по sender_id, найденным по username) из указанных БД."""
-    if not case.get("username"):
-        return []
-    ids = set()
-    for f in case["dbs"]:
-        with _connect(f) as c:
-            ids |= {r[0] for r in c.execute(
-                "SELECT DISTINCT sender_id FROM messages WHERE lower(sender_username)=lower(?)", (case["username"],))}
+    ids = user_sender_ids(case)
     rows = []
     for f in case["dbs"]:
         with _connect(f) as c:
@@ -196,11 +208,7 @@ def check_top_reaction(case: dict, text: str) -> dict[str, dict]:
 
 def check_contacts(case: dict, text: str) -> dict[str, dict]:
     """Главный собеседник (кому пользователь отвечает чаще всего) назван, если таких ответов >= 3."""
-    ids = set()
-    for f in case["dbs"]:
-        with _connect(f) as c:
-            ids |= {r[0] for r in c.execute(
-                "SELECT DISTINCT sender_id FROM messages WHERE lower(sender_username)=lower(?)", (case.get("username") or "",))}
+    ids = user_sender_ids(case)
     if not ids:
         return {}
     cnt: dict[str, int] = {}
@@ -217,6 +225,41 @@ def check_contacts(case: dict, text: str) -> dict[str, dict]:
     if n < 3:
         return {}
     return {"top_contact": {"ok": top.lower() in text.lower(), "detail": f"truth=@{top} ({n} replies)"}}
+
+
+def _fact_matches(pat: str, low: str) -> bool:
+    """Паттерн факта в тексте (low — в нижнем регистре).
+
+    "=слово" — целое слово; иначе — совпадение с НАЧАЛА слова (префикс), а не подстрока:
+    так "прав" не срабатывает на "справа", "it" — на "city".
+    """
+    pat = pat.lower()
+    tail = r"(?!\w)" if pat.startswith("=") else ""
+    return re.search(r"(?<!\w)" + re.escape(pat.lstrip("=")) + tail, low) is not None
+
+
+def check_reference_facts(case: dict, text: str) -> dict[str, dict]:
+    """Детерминированная проверка покрытия ключевых фактов из PDF-эталона (references/facts.json)."""
+    username = case.get("username")
+    if not username:
+        return {}
+    specs = json.loads(FACTS_FILE.read_text(encoding="utf-8")) if FACTS_FILE.exists() else {}
+    facts = specs.get(username)
+    if not facts:
+        if case.get("reference"):  # у кейса есть эталон, а фактов нет — проверка тихо пропала бы
+            logger.warning("%s: нет фактов для @%s в %s — проверка ref_facts пропущена", case["id"], username, FACTS_FILE)
+        return {}
+    low = text.lower()
+    hit = [f["id"] for f in facts if any(_fact_matches(pat, low) for pat in f["any"])]
+    miss = [f["id"] for f in facts if f["id"] not in hit]
+    ratio = len(hit) / len(facts)
+    # Достаточно покрыть >= 60% ключевых тем биографии (выборка SQL в промпте ограничена LIMIT)
+    return {
+        "ref_facts": {
+            "ok": ratio >= 0.6,
+            "detail": f"{len(hit)}/{len(facts)} ({ratio:.0%}), missing: {miss}",
+        }
+    }
 
 
 def run_checks(case: dict, res: dict) -> dict[str, dict]:
@@ -239,6 +282,7 @@ def run_checks(case: dict, res: dict) -> dict[str, dict]:
             checks.update(check_first_last_dates(case, text))
             checks.update(check_top_reaction(case, text))
             checks.update(check_contacts(case, text))
+            checks.update(check_reference_facts(case, text))
     elif case["kind"] == "absent":
         checks.update(check_absent(case, text))
     return checks

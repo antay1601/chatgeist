@@ -12,3 +12,9 @@ dependencies = [
     "python-dotenv>=1.2.1",
     "telethon>=1.37.0",
 ]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["promptopt/tests"]
