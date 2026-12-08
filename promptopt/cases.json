@@ -1,5 +1,5 @@
 {
- "_comment": "v2: 11 запросов из queries/dossier.md. Один пользователь (oerbyy) для всех exists. split: train/holdout; holdout не смотреть при правках.",
+ "_comment": "v3 (сбалансированный): 11 запросов из queries/dossier.md на разных реальных профилях без пересечения пользователей между train и holdout.",
  "cases": [
   {
    "id": "q01_base",
@@ -21,14 +21,11 @@
    "skill": "dossier",
    "split": "train",
    "kind": "exists",
-   "query": "хто такий @oerbyy?",
+   "query": "хто такий @sokol_jack?",
    "dbs": [
-    "rozmovyvalencia.db",
-    "uaitinvalencia.db",
-    "ukrainciuvalencii.db",
-    "vlcgrupo.db"
+    "uaitinvalencia.db"
    ],
-   "username": "oerbyy",
+   "username": "sokol_jack",
    "lang": "uk"
   },
   {
@@ -36,14 +33,14 @@
    "skill": "dossier",
    "split": "train",
    "kind": "exists",
-   "query": "розкажи про @oerbyy",
+   "query": "розкажи про @yasyakl",
    "dbs": [
     "rozmovyvalencia.db",
     "uaitinvalencia.db",
     "ukrainciuvalencii.db",
     "vlcgrupo.db"
    ],
-   "username": "oerbyy",
+   "username": "yasyakl",
    "lang": "uk"
   },
   {
@@ -51,14 +48,14 @@
    "skill": "dossier",
    "split": "holdout",
    "kind": "exists",
-   "query": "что известно о @oerbyy",
+   "query": "что известно о @kateryna_traduccion",
    "dbs": [
     "rozmovyvalencia.db",
     "uaitinvalencia.db",
     "ukrainciuvalencii.db",
     "vlcgrupo.db"
    ],
-   "username": "oerbyy",
+   "username": "kateryna_traduccion",
    "lang": "ru"
   },
   {
@@ -66,14 +63,14 @@
    "skill": "dossier",
    "split": "train",
    "kind": "exists",
-   "query": "що пише @oerbyy про роботу і житло",
+   "query": "що пише @MrSerGV про роботу і житло",
    "dbs": [
     "rozmovyvalencia.db",
     "uaitinvalencia.db",
     "ukrainciuvalencii.db",
     "vlcgrupo.db"
    ],
-   "username": "oerbyy",
+   "username": "MrSerGV",
    "scope": "topic",
    "lang": "uk"
   },
@@ -82,14 +79,12 @@
    "skill": "dossier",
    "split": "train",
    "kind": "exists",
-   "query": "@oerbyy це хто? давно в чаті?",
+   "query": "@hybro_es це хто? давно в чаті?",
    "dbs": [
     "rozmovyvalencia.db",
-    "uaitinvalencia.db",
-    "ukrainciuvalencii.db",
-    "vlcgrupo.db"
+    "ukrainciuvalencii.db"
    ],
-   "username": "oerbyy",
+   "username": "hybro_es",
    "lang": "uk"
   },
   {
@@ -97,14 +92,14 @@
    "skill": "dossier",
    "split": "holdout",
    "kind": "exists",
-   "query": "досье на @oerbyy, только за последний год",
+   "query": "досье на @Lucifogottt, только за последний год",
    "dbs": [
     "rozmovyvalencia.db",
     "uaitinvalencia.db",
     "ukrainciuvalencii.db",
     "vlcgrupo.db"
    ],
-   "username": "oerbyy",
+   "username": "Lucifogottt",
    "scope": "period",
    "lang": "ru"
   },
@@ -113,14 +108,14 @@
    "skill": "dossier",
    "split": "train",
    "kind": "exists",
-   "query": "хто такий Volodymyr Shchukin",
+   "query": "хто такий Demetrio Mazur",
    "dbs": [
     "rozmovyvalencia.db",
     "uaitinvalencia.db",
     "ukrainciuvalencii.db",
     "vlcgrupo.db"
    ],
-   "username": "oerbyy",
+   "username": "dmt_mazur",
    "lang": "uk"
   },
   {
@@ -128,14 +123,14 @@
    "skill": "dossier",
    "split": "holdout",
    "kind": "absent",
-   "query": "досьє на @oerbty",
+   "query": "досьє на @Lucifogott",
    "dbs": [
     "rozmovyvalencia.db",
     "uaitinvalencia.db",
     "ukrainciuvalencii.db",
     "vlcgrupo.db"
    ],
-   "username": "oerbty",
+   "username": "Lucifogott",
    "lang": "uk"
   },
   {
