@@ -65,3 +65,4 @@ test_integration.py
 test_*.py
 promptopt/cache/
 promptopt/runs/
+prompts/prompt_templates/
